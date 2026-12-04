@@ -2,7 +2,7 @@
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
 // @version      7.2
-// @match        https://www.chess.com/play/*
+// @match        https://www.chess.com/*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
