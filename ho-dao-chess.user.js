@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.2
+// @version      7.4
 // @match        https://www.chess.com/*
 // @run-at       document-idle
 // @sandbox      JavaScript
@@ -3727,7 +3727,16 @@
     if (c.action !== "play") soundBest();
     if (c.action === "play") {
       var tie = pickTie(j, m[1] + m[2] + (m[3] || ""), now.g, c.white);
-      if (tie) { openChoice(c, tie); return; }   // hai nước ngang nhau (có phong cấp): để bạn chọn
+      if (tie) {
+        if (cfg.autoQueen) {
+          // Bật "Tự động phong Hậu": không hỏi nữa. Có nước phong Hậu thì đi nước đó, không thì đi nước tốt nhất của engine.
+          var qo = tie.a.promo === "q" ? tie.a : (tie.b.promo === "q" ? tie.b : null);
+          if (qo) {
+            m[1] = qo.from; m[2] = qo.to; m[3] = qo.promo;
+            best = { from: qo.from, to: qo.to, promo: qo.promo };
+          }
+        } else { openChoice(c, tie); return; }   // hai nước ngang nhau (có phong cấp): để bạn chọn
+      }
     }
 
     if (cfg.mode === "study" && c.action !== "play") {
