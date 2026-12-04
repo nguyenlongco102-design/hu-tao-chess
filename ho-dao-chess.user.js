@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.0
-// @match        https://www.chess.com/*
+// @version      7.1
+// @match        https://www.chess.com/play/computer/*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
@@ -80,7 +80,8 @@
     autoProbe: true, clickOn: true, clickList: [],
     anim: true, animSpeed: 100, sound: false, hotkeys: true, autoQueen: true,
     mfxOn: true, mfxDur: "med",
-    secOpen: {}
+    secOpen: {},
+    autoUpd: true, lastUpdChk: 0
   };
   var saved = {};
   try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { saved = {}; }
@@ -200,6 +201,12 @@
     ".hts-ver-b.spin{animation:htsverspin .8s linear infinite}",
     "@keyframes htsverspin{to{transform:rotate(360deg)}}",
     ".hts-ver-m{margin-top:6px;font-size:12px;color:#e9d9b4}",
+    ".hts-upd-ov{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483645;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;animation:htsupdin .2s ease-out}",
+    ".hts-upd-card{max-width:320px;width:100%;background:#2a070c;border:2px solid #d9a441;border-radius:12px;padding:14px;color:#f3e6c8;font:14px/1.45 -apple-system,'Segoe UI',Roboto,sans-serif;box-shadow:0 8px 28px #000a;animation:htsupdpop .26s cubic-bezier(.34,1.4,.64,1)}",
+    ".hts-upd-t{font-weight:700;font-size:16px;color:#ffd36b;margin-bottom:6px}",
+    ".hts-upd-b{display:flex;gap:8px;margin-top:12px}.hts-upd-b .hts-btn{flex:1}",
+    "@keyframes htsupdin{from{opacity:0}to{opacity:1}}",
+    "@keyframes htsupdpop{from{opacity:0;transform:scale(.9) translateY(10px)}to{opacity:1;transform:none}}",
     ".hts-ver>.hts-btn{margin-top:6px;width:100%}",
     ".hts-x{transition:transform .38s cubic-bezier(.34,1.56,.64,1),background-color .2s ease}",
     ".hts-x:hover{transform:rotate(90deg);background-color:#7a1d28}",
@@ -2074,7 +2081,7 @@
   syncs.push(function () { setText(historyBtn, "📜 Lịch sử ván đấu & xem lại (" + gamesLoad().length + " ván · tối đa " + gMax() + " + ghim)"); });
 
   // ---------- Phiên bản & kiểm tra cập nhật (GitHub) ----------
-  var APP_VER = (function () { try { if (typeof GM_info !== "undefined" && GM_info.script && GM_info.script.version) return String(GM_info.script.version); } catch (e) {} return "7.0"; })();
+  var APP_VER = (function () { try { if (typeof GM_info !== "undefined" && GM_info.script && GM_info.script.version) return String(GM_info.script.version); } catch (e) {} return "7.1"; })();
   var UPD_REPO = "nguyenlongco102-design/hu-tao-chess";
   function verCmp(a, b) {
     var x = String(a).split("."), y = String(b).split("."), i, n = Math.max(x.length, y.length), p, q;
@@ -2091,33 +2098,65 @@
   var verBtn = el("button", "hts-btn hts-ver-b", "\u27F3"), verMsg = el("div", "hts-ver-m", ""), verUp = el("button", "hts-btn", "\u2B06 Cập nhật");
   verBtn.title = "Kiểm tra bản cập nhật mới"; verUp.style.display = "none"; verMsg.style.display = "none";
   verRow.appendChild(verTxt); verRow.appendChild(verBtn);
-  verBox.appendChild(verRow); verBox.appendChild(verMsg); verBox.appendChild(verUp);
-  var updChecking = false, updUrl = "";
-  function updDone(msg) { updChecking = false; verBtn.classList.remove("spin"); verMsg.textContent = msg; verMsg.style.display = ""; }
-  function updCheck() {
+  verBox.appendChild(verRow); verBox.appendChild(toggle("Tự kiểm tra cập nhật (mỗi 24 giờ)", "autoUpd")); verBox.appendChild(verMsg); verBox.appendChild(verUp);
+  var updChecking = false, updUrl = "", UPD_EVERY = 24 * 3600 * 1000;
+  function updDone(msg, quiet) {
+    updChecking = false; verBtn.classList.remove("spin");
+    if (quiet && msg !== true) return;
+    if (typeof msg === "string") { verMsg.textContent = msg; verMsg.style.display = ""; }
+  }
+  // hộp hỏi khi có bản mới: Cập nhật / Để sau
+  var updDlg = null;
+  function updAsk(ver) {
+    if (updDlg) return;
+    updDlg = el("div", "hts-upd-ov");
+    var card = el("div", "hts-upd-card"), t = el("div", "hts-upd-t", "\u2B06 Có bản cập nhật mới"),
+        m = el("div", "hts-upd-m", "Hồ Đào Chess v" + ver + " đã có (bạn đang dùng v" + APP_VER + "). Bạn có muốn cập nhật không?"),
+        r = el("div", "hts-upd-b"), yes = el("button", "hts-btn on", "Có, cập nhật"), later = el("button", "hts-btn", "Để sau");
+    function close() { if (updDlg) { updDlg.remove(); updDlg = null; } }
+    yes.onclick = function () { close(); verUp.onclick(); };
+    later.onclick = close;
+    r.appendChild(yes); r.appendChild(later); card.appendChild(t); card.appendChild(m); card.appendChild(r); updDlg.appendChild(card);
+    uiRoot.appendChild(updDlg);
+  }
+  // quiet = true: kiểm tra ngầm; chỉ lên tiếng khi có bản mới
+  function updCheck(quiet) {
     if (updChecking) return;
-    updChecking = true; verBtn.classList.add("spin"); verUp.style.display = "none"; verMsg.textContent = "Đang kiểm tra..."; verMsg.style.display = "";
+    updChecking = true; cfg.lastUpdChk = Date.now(); save();
+    if (!quiet) { verBtn.classList.add("spin"); verUp.style.display = "none"; verMsg.textContent = "Đang kiểm tra..."; verMsg.style.display = ""; }
     updGet("https://api.github.com/repos/" + UPD_REPO + "/contents/?t=" + Date.now(), function (r) {
-      if (r.status === 404) return updDone("Chưa có file nào trên GitHub (repo trống hoặc chưa để Public).");
-      if (r.status >= 400) return updDone("GitHub trả lỗi " + r.status + (r.status === 403 ? " (có thể bị giới hạn lượt, thử lại sau)" : "") + ".");
+      if (r.status === 404) return updDone("Chưa có file nào trên GitHub (repo trống hoặc chưa để Public).", quiet);
+      if (r.status >= 400) return updDone("GitHub trả lỗi " + r.status + (r.status === 403 ? " (có thể bị giới hạn lượt, thử lại sau)" : "") + ".", quiet);
       var list, f = null, i;
-      try { list = JSON.parse(r.responseText); } catch (e) { return updDone("Không đọc được dữ liệu từ GitHub."); }
-      if (!Array.isArray(list)) return updDone("Chưa có file nào trên GitHub.");
+      try { list = JSON.parse(r.responseText); } catch (e) { return updDone("Không đọc được dữ liệu từ GitHub.", quiet); }
+      if (!Array.isArray(list)) return updDone("Chưa có file nào trên GitHub.", quiet);
       for (i = 0; i < list.length; i++) if (list[i].type === "file" && /\.user\.js$/i.test(list[i].name)) { f = list[i]; break; }
       if (!f) for (i = 0; i < list.length; i++) if (list[i].type === "file" && /\.js$/i.test(list[i].name)) { f = list[i]; break; }
-      if (!f || !f.download_url) return updDone("Repo chưa có file script (.user.js).");
+      if (!f || !f.download_url) return updDone("Repo chưa có file script (.user.js).", quiet);
       updGet(f.download_url + "?t=" + Date.now(), function (r2) {
-        if (r2.status >= 400) return updDone("Không tải được file trên GitHub (lỗi " + r2.status + ").");
+        if (r2.status >= 400) return updDone("Không tải được file trên GitHub (lỗi " + r2.status + ").", quiet);
         var m = String(r2.responseText || "").match(/@version\s+([0-9][0-9.]*)/);
-        if (!m) return updDone("File trên GitHub không có dòng @version.");
+        if (!m) return updDone("File trên GitHub không có dòng @version.", quiet);
         var c = verCmp(m[1], APP_VER);
-        if (c > 0) { updUrl = f.download_url; verUp.textContent = "\u2B06 Cập nhật lên v" + m[1]; verUp.style.display = ""; updDone("Có bản mới: v" + m[1] + " (đang dùng v" + APP_VER + ")."); }
-        else if (c === 0) updDone("Đang dùng bản mới nhất \u2714");
-        else updDone("Bản trên GitHub (v" + m[1] + ") cũ hơn bản đang dùng.");
-      }, function (m2) { updDone("Không kiểm tra được: " + m2); });
-    }, function (m) { updDone("Không kiểm tra được: " + m); });
+        if (c > 0) {
+          updUrl = f.download_url; verUp.textContent = "\u2B06 Cập nhật lên v" + m[1]; verUp.style.display = "";
+          updDone("Có bản mới: v" + m[1] + " (đang dùng v" + APP_VER + ").", false);
+          if (quiet) updAsk(m[1]);
+        }
+        else if (c === 0) updDone("Đang dùng bản mới nhất \u2714", quiet);
+        else updDone("Bản trên GitHub (v" + m[1] + ") cũ hơn bản đang dùng.", quiet);
+      }, function (m2) { updDone("Không kiểm tra được: " + m2, quiet); });
+    }, function (m) { updDone("Không kiểm tra được: " + m, quiet); });
   }
-  verBtn.onclick = function () { try { updCheck(); } catch (e) { updDone("Lỗi: " + (e && e.message || e)); } };
+  // tự kiểm tra mỗi 24 giờ (khi mở trang, và định kỳ nếu để trang mở lâu)
+  function updAuto() {
+    if (!cfg.autoUpd || updChecking || updDlg) return;
+    if (Date.now() - (+cfg.lastUpdChk || 0) < UPD_EVERY) return;
+    updCheck(true);
+  }
+  setTimeout(function () { try { updAuto(); } catch (e) {} }, 5000);
+  setInterval(function () { try { updAuto(); } catch (e) {} }, 30 * 60 * 1000);
+  verBtn.onclick = function () { try { updCheck(false); } catch (e) { updDone("Lỗi: " + (e && e.message || e), false); } };
   verUp.onclick = function () {
     if (!updUrl) return;
     try { if (typeof GM_openInTab === "function") { GM_openInTab(updUrl, { active: true }); return; } } catch (e) {}
