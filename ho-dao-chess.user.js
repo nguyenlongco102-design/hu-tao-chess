@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.1
+// @version      7.2
 // @match        https://www.chess.com/play/*
 // @run-at       document-idle
 // @sandbox      JavaScript
@@ -2098,7 +2098,7 @@
   var verBtn = el("button", "hts-btn hts-ver-b", "\u27F3"), verMsg = el("div", "hts-ver-m", ""), verUp = el("button", "hts-btn", "\u2B06 Cập nhật");
   verBtn.title = "Kiểm tra bản cập nhật mới"; verUp.style.display = "none"; verMsg.style.display = "none";
   verRow.appendChild(verTxt); verRow.appendChild(verBtn);
-  verBox.appendChild(verRow); verBox.appendChild(toggle("Tự kiểm tra cập nhật (mỗi 24 giờ)", "autoUpd")); verBox.appendChild(verMsg); verBox.appendChild(verUp);
+  verBox.appendChild(verRow); verBox.appendChild(toggle("Tự kiểm tra cập nhật", "autoUpd")); verBox.appendChild(verMsg); verBox.appendChild(verUp);
   var updChecking = false, updUrl = "", UPD_EVERY = 24 * 3600 * 1000;
   function updDone(msg, quiet) {
     updChecking = false; verBtn.classList.remove("spin");
