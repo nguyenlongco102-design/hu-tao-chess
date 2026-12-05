@@ -1,12 +1,12 @@
 ﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      8.0
-// @match        https://www.chess.com/
-// @match        https://www.chess.com/*
-// @match        https://www.chess.com?*
-// @match        https://chess.com*
-// @run-at       document-start
+// @version      8.1
+// @match        https://www.chess.com/play/computer
+// @match        https://www.chess.com/play/computer/*
+// @match        https://www.chess.com/play/computer?*
+// @match        https://chess.com/play/computer*
+// @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
@@ -77,7 +77,7 @@
     smart: false, elo: 1600, revMs: 300, gMax: 10,
     think: 3000, depth: 0, threatMs: 500,
     delayMin: 0, delayMax: 0, humanClick: false, delayOn: false,
-    mistakeMax: 0, streakMinOn: false, streakMin: 2, streakMaxOn: false, streakMax: 5, streakGoal: 0, winStreak: 0, sabo: "", oppCache: {}, smartPerPawn: 150,
+    mistakeMax: 0, streakOn: false, streakMinOn: false, streakMin: 2, streakMaxOn: false, streakMax: 5, streakGoal: 0, winStreak: 0, sabo: "", oppCache: {}, smartPerPawn: 150,
     showBest: true, showThreat: true, showThink: true, showEval: true,
     autoBot: false, bgUrl: "", dim: 55, skipOn: true, skipMs: 5000,
     px: null, py: null, pw: null, ph: null,
@@ -98,6 +98,8 @@
   if (!cfg.oppCache || typeof cfg.oppCache !== "object") cfg.oppCache = {};
   // bản cũ: "Phá chuỗi thắng sau N ván" -> chuyển thành chuỗi thắng tối đa = N
   if (saved && +saved.streakBreak > 0 && !("streakMaxOn" in saved)) { cfg.streakMaxOn = true; cfg.streakMax = +saved.streakBreak; }
+  // bản cũ chưa có công tắc tổng: đang bật thanh nào thì coi như đã bật kiểm soát
+  if (!("streakOn" in saved)) cfg.streakOn = !!(cfg.streakMinOn || cfg.streakMaxOn);
   ["mistakeMax"].forEach(function (k) {
     var v = Math.round(+cfg[k]); cfg[k] = isFinite(v) ? Math.max(0, Math.min(10, v)) : 0;
   });
@@ -298,7 +300,9 @@
     "button.hts-cell{cursor:pointer;background:linear-gradient(#5a1620,#3a0d14);transition:transform .16s ease,filter .2s ease}",
     "button.hts-cell:active{transform:scale(.95);filter:brightness(1.25)}",
     ".hts-trash{flex:none;min-width:46px;margin:3px 0;padding:0 8px;border-radius:8px;border:1px solid #d9a44188;background:linear-gradient(#5a1620,#3a0d14);color:#f6e7d0;font-size:16px;cursor:pointer}",
-    ".hts-trash:active{transform:scale(.94)}"
+    ".hts-trash:active{transform:scale(.94)}",
+    // Màn cảm ứng: sau khi chạm, :hover bị "dính" làm nút phóng to 1.5% và tràn viền -> chỉ phóng to khi có chuột thật
+    "@media (hover:none){.hts-btn:hover,.hts-pm:hover{transform:none;filter:none}.hts-btn:active{transform:scale(.97)}.hts-pm:active{transform:scale(.92)}}"
   ].join("\n");
   uiRoot.appendChild(st2);
   (document.documentElement || document.body).appendChild(host);
@@ -871,25 +875,22 @@
   var streakBox = el("div", "hts-streakbox");
   [streakInfo, streakRow("Chuỗi thắng tối thiểu", "streakMinOn", "streakMin"), streakRow("Chuỗi thắng tối đa", "streakMaxOn", "streakMax"), streakNote]
     .forEach(function (k) { streakBox.appendChild(k); });
-  streakBox.style.display = "none";
-  var streakOpen = false;
+  // Công tắc BẬT/TẮT (không phải thư mục): BẬT thì hiện 2 thanh, TẮT thì ẩn và không ngắt chuỗi
   var streakBtn = el("button", "hts-btn");
-  streakBtn.onclick = function () {
-    streakOpen = !streakOpen;
-    streakBox.style.display = streakOpen ? "" : "none";
-    refresh();
-  };
+  streakBtn.onclick = function () { cfg.streakOn = !cfg.streakOn; cfg.streakGoal = 0; save(); refresh(); };
   var streakSec = el("div");
   streakSec.appendChild(streakBtn); streakSec.appendChild(streakBox);
   syncs.push(function () {
     var cur = +cfg.winStreak || 0;
     try { var hasRes = gamesLoad().some(function (g) { return g.res; }); if (hasRes) cur = streakFromHistory(); } catch (e) {}
     var t = "Chuỗi thắng hiện tại: " + cur;
-    if ((cfg.streakMinOn || cfg.streakMaxOn) && cfg.streakGoal > 0) t += " \u00b7 sẽ ngắt ở: " + cfg.streakGoal;
+    if (cfg.streakOn && (cfg.streakMinOn || cfg.streakMaxOn) && cfg.streakGoal > 0) t += " \u00b7 sẽ ngắt ở: " + cfg.streakGoal;
     if (cfg.sabo) t += " \u00b7 ván này: cố ý " + (cfg.sabo === "draw" ? "hoà" : "thua");
     if (streakInfo.textContent !== t) streakInfo.textContent = t;
-    setText(streakBtn, "\uD83D\uDD25 Kiểm soát chuỗi thắng \u00b7 hiện tại: " + cur + (streakOpen ? " \u25B2" : " \u25BC"));
-    streakBtn.classList.toggle("on", !!(cfg.streakMinOn || cfg.streakMaxOn));
+    setText(streakBtn, "\uD83D\uDD25 Kiểm soát chuỗi thắng\u00b7 hiện tại: " + cur);
+    streakBtn.classList.toggle("on", !!cfg.streakOn);
+    streakBox.style.display = cfg.streakOn ? "" : "none";
+    
   });
   var delayWrap = el("div");
   delayWrap.appendChild(delayMinSlider); delayWrap.appendChild(delayMaxSlider);
@@ -3462,7 +3463,7 @@
   }
   // "" | "lose" | "draw": ván này có đang phá chuỗi thắng không (vài nước đầu vẫn đi bình thường cho tự nhiên)
   function saboActive() {
-    if (!(cfg.streakMinOn || cfg.streakMaxOn) || !cfg.sabo) return "";
+    if (!cfg.streakOn || !(cfg.streakMinOn || cfg.streakMaxOn) || !cfg.sabo) return "";
     if (T.full < 5) return "";
     if (cfg.sabo === "draw" && T.full >= 40) return "lose";   // hoà không ép được: kéo dài quá thì chuyển sang thua
     return cfg.sabo;
@@ -4973,7 +4974,7 @@
   function onNewGame() {
     mistakesMade = 0; overRecorded = false;
     smartReset();
-    var en = !!(cfg.streakMinOn || cfg.streakMaxOn);
+    var en = !!(cfg.streakOn && (cfg.streakMinOn || cfg.streakMaxOn));
     if (!en) cfg.streakGoal = 0;
     else if (!(cfg.streakGoal > 0)) cfg.streakGoal = pickStreakGoal();   // mỗi chuỗi thắng chọn một mức ngắt, giữ nguyên đến khi chuỗi đứt
     var next = (en && cfg.streakGoal > 0 && (+cfg.winStreak || 0) >= cfg.streakGoal) ? (Math.random() < 0.65 ? "lose" : "draw") : "";
@@ -5131,4 +5132,4 @@
   setInterval(safe(function () {
     if (cfg.autoProbe && panel.style.display !== "none") renderProbe(false);
   }), 1500);
-})();
+})(
