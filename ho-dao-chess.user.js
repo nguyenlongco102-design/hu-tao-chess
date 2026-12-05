@@ -1,11 +1,11 @@
 ﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.5
-// @match        https://www.chess.com/play/computer
-// @match        https://www.chess.com/play/computer/*
-// @match        https://www.chess.com/play/computer?*
-// @match        https://chess.com/play/computer*
+// @version      8.0
+// @match        https://www.chess.com?*
+// @match        https://www.chess.com/*
+// @match        https://www.chess.com/?*
+// @match        https://chess.com*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
