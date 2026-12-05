@@ -1,11 +1,11 @@
 ﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      8.1
-// @match        https://www.chess.com/?*
-// @match        https://www.chess.com/*
-// @match        https://www.chess.com?*
-// @match        https://chess.com*
+// @version      7.5
+// @match        https://www.chess.com/play/computer
+// @match        https://www.chess.com/play/computer/*
+// @match        https://www.chess.com/play/computer?*
+// @match        https://chess.com/play/computer*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
@@ -226,7 +226,8 @@
     ".hts-ver-r{display:flex;align-items:center;gap:8px}",
     ".hts-ver-t{flex:1;color:#ffd36b;font-weight:600}",
     ".hts-ver .hts-ver-b{flex:none;width:34px;height:34px;padding:0;font-size:18px;line-height:1;display:flex;align-items:center;justify-content:center}",
-    ".hts-ver-b.spin{animation:htsverspin .8s linear infinite}",
+    ".hts-ver-ic{display:inline-block;line-height:1;pointer-events:none}",
+    ".hts-ver-b.spin .hts-ver-ic{animation:htsverspin .8s linear infinite}",
     "@keyframes htsverspin{to{transform:rotate(360deg)}}",
     ".hts-ver-m{margin-top:6px;font-size:12px;color:#e9d9b4}",
     ".hts-upd-ov{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483645;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;animation:htsupdin .2s ease-out}",
@@ -2245,7 +2246,8 @@
     } catch (e) { err(e && e.message || String(e)); }
   }
   var verBox = el("div", "hts-ver"), verRow = el("div", "hts-ver-r"), verTxt = el("div", "hts-ver-t", "Phiên bản hiện tại: v" + APP_VER);
-  var verBtn = el("button", "hts-btn hts-ver-b", "\u27F3"), verMsg = el("div", "hts-ver-m", ""), verUp = el("button", "hts-btn", "\u2B06 Cập nhật");
+  var verBtn = el("button", "hts-btn hts-ver-b"), verMsg = el("div", "hts-ver-m", ""), verUp = el("button", "hts-btn", "\u2B06 Cập nhật");
+  verBtn.appendChild(el("span", "hts-ver-ic", "\u27F3"));   // chỉ biểu tượng bên trong xoay, khung nút đứng yên
   verBtn.title = "Kiểm tra bản cập nhật mới"; verUp.style.display = "none"; verMsg.style.display = "none";
   verRow.appendChild(verTxt); verRow.appendChild(verBtn);
   verBox.appendChild(verRow); verBox.appendChild(toggle("Tự kiểm tra cập nhật", "autoUpd")); verBox.appendChild(verMsg); verBox.appendChild(verUp);
@@ -5132,4 +5134,4 @@
   setInterval(safe(function () {
     if (cfg.autoProbe && panel.style.display !== "none") renderProbe(false);
   }), 1500);
-})(
+})();
