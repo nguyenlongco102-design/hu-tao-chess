@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      8.0
+// @version      7.6
 // @match        https://www.chess.com/
 // @match        https://www.chess.com/*
 // @match        https://www.chess.com?*
