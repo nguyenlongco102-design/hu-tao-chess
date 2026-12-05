@@ -5131,4 +5131,4 @@
   setInterval(safe(function () {
     if (cfg.autoProbe && panel.style.display !== "none") renderProbe(false);
   }), 1500);
-})(
+})();
