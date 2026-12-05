@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.4
+// @version      7.5
 // @match        https://www.chess.com/*
 // @run-at       document-idle
 // @sandbox      JavaScript
@@ -64,6 +64,7 @@
     });
   }
   var START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+  var ELO_FLOOR = 250;   // Elo thấp nhất kéo được; dưới mức engine hỗ trợ thì bot tự đi yếu thêm (xem weakFrac)
   var THREAT_MIN = 120; // đe doạ chỉ hiện khi địch lợi >= 1.2 điểm, có chiếu hết, hoặc ăn quân lớn
 
   // ---------- Cài đặt ----------
@@ -72,7 +73,8 @@
     paused: false, mode: "auto", engine: "sf16",
     smart: false, elo: 1600, revMs: 300, gMax: 10,
     think: 3000, depth: 0, threatMs: 500,
-    delayMin: 0, delayMax: 0, humanClick: false,
+    delayMin: 0, delayMax: 0, humanClick: false, delayOn: false,
+    mistakeMax: 0, streakBreak: 0, winStreak: 0, sabo: "", oppCache: {},
     showBest: true, showThreat: true, showThink: true, showEval: true,
     autoBot: false, bgUrl: "", dim: 55, skipOn: true, skipMs: 5000,
     px: null, py: null, pw: null, ph: null,
@@ -88,6 +90,14 @@
   if (saved && saved.mode === "hint") saved.mode = "study";
   var cfg = {};
   Object.keys(DEF).forEach(function (k) { cfg[k] = (k in saved) ? saved[k] : DEF[k]; });
+  // bản cũ chưa có công tắc độ trễ: đang có độ trễ thì coi như đã bật
+  if (!("delayOn" in saved)) cfg.delayOn = (+cfg.delayMax > 0);
+  if (!cfg.oppCache || typeof cfg.oppCache !== "object") cfg.oppCache = {};
+  ["mistakeMax", "streakBreak"].forEach(function (k) {
+    var v = Math.round(+cfg[k]); cfg[k] = isFinite(v) ? Math.max(0, Math.min(10, v)) : 0;
+  });
+  cfg.winStreak = Math.max(0, Math.round(+cfg.winStreak) || 0);
+  if (cfg.sabo !== "lose" && cfg.sabo !== "draw") cfg.sabo = "";
   function save() { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} }
 
   // ---------- CSS ----------
@@ -290,6 +300,7 @@
   var promoPending = null, promoLastClick = 0;
   var errUntil = 0, engineFail = false, waitMe = false, turnAt = 0, cleanView = false;
   var ovEl = null, ovSig = "";
+  var mistakesMade = 0, overRecorded = false;   // số lần cố ý đi sai trong ván này; đã ghi kết quả ván hiện tại chưa
   var T = {
     castle: { K: 1, Q: 1, k: 1, q: 1 },
     prev: null, prevG: null, count: 0, pawns: "",
@@ -610,7 +621,7 @@
   });
   syncs.push(function () {
     var E = ENG[cfg.engine] || ENG.sf16;
-    setText(engineBtn, "Engine: " + E.label + (cfg.engine === "max" ? "" : " · Elo " + E.eloMin + "–" + E.eloMax));
+    setText(engineBtn, "Engine: " + E.label + (cfg.engine === "max" ? "" : " · Elo " + ELO_FLOOR + "–" + E.eloMax));
     engineBtn.classList.toggle("on", cfg.engine !== "sf10");
   });
 
@@ -756,7 +767,7 @@
   function preset(name, t, thMs, zeroDelay) {
     var b = mkBtn(name, function () {
       cfg.elo = uciEloMax; cfg.think = t; cfg.depth = 0; cfg.threatMs = thMs;
-      if (zeroDelay) { cfg.delayMin = 0; cfg.delayMax = 0; }
+      if (zeroDelay) { cfg.delayMin = 0; cfg.delayMax = 0; cfg.delayOn = false; }
       save(); refresh();
     });
     syncs.push(function () {
@@ -769,7 +780,7 @@
   presetRow.appendChild(preset("Không giới hạn", 15000, 600, false));
 
   // Thanh Elo của bot: giới hạn đổi theo engine đang chạy (engine báo UCI_Elo min/max; Stockfish 10 quy đổi 800-2800)
-  var eloSlider = slider("Elo của bot", 800, 3190, 50, "elo", function () {
+  var eloSlider = slider("Elo của bot", ELO_FLOOR, 3190, 50, "elo", function () {
     if (cfg.elo > uciEloMax - 25 && cfg.elo !== uciEloMax) { cfg.elo = uciEloMax; save(); syncs.forEach(function (f) { f(); }); }
   });
   var eloInput = eloSlider.querySelector("input");
@@ -782,12 +793,12 @@
     "Bấm Elo đối thủ để giảm Elo bot 50, bấm Elo bot để tăng Elo bot 50.");
   smartRow.appendChild(oppCell); smartRow.appendChild(botCell);
 
-  // đổi Elo bot theo giá trị đang hiệu lực (đã kẹp trong giới hạn engine) nên bấm ở đầu mút không bị cộng dồn ngầm
+  // đổi Elo bot theo giá trị đang hiệu lực (đã kẹp trong giới hạn) nên bấm ở đầu mút không bị cộng dồn ngầm
   function smartNudge(d) {
-    var o = readOppElo(); if (o) oppEloSeen = o;
-    var base = (oppEloSeen ? oppEloSeen + winOffset() : cfg.elo) + smartBoost;
-    var now = clampN(base + smartManual, uciEloMin, uciEloMax);
-    smartManual = clampN(clampN(now + d, uciEloMin, uciEloMax) - base, -1500, 1500);
+    smartSync();
+    var base = smartBase() + smartBoost;
+    var now = clampN(base + smartManual, ELO_FLOOR, uciEloMax);
+    smartManual = clampN(clampN(now + d, ELO_FLOOR, uciEloMax) - base, -SMART_CAP, SMART_CAP);
     smartElo = smartTarget(); showSmart();
   }
   oppCell.onclick = function () { try { smartNudge(-50); } catch (e) { showErr(e); } };
@@ -798,6 +809,58 @@
   });
   var delayMaxSlider = slider("Độ trễ tự đi tối đa (ms)", 0, 8000, 100, "delayMax", function () {
     if (cfg.delayMin > cfg.delayMax) { cfg.delayMin = cfg.delayMax; save(); refresh(); }
+  });
+
+  // ---- Mục "Antiban" ----
+  var mistakeSlider = slider("Cố ý đi sai: tối đa mỗi ván (0 = tắt)", 0, 10, 1, "mistakeMax");
+  var mistakeNote = el("div", "hts-legend",
+    "Khi bạn đang thắng thế (hơn >= 3 điểm), bot thi thoảng đi một nước kém hơn nước tốt nhất 0–2 điểm " +
+    "sao cho đối thủ vẫn chưa vào thế thắng. Tối đa số lần đã chọn trong mỗi ván.");
+  var streakSlider = slider("Phá chuỗi thắng: sau bao nhiêu ván thắng (0 = tắt)", 0, 10, 1, "streakBreak");
+  var streakInfo = el("div", "hts-legend");
+  syncs.push(function () {
+    var n = Math.round(+cfg.streakBreak) || 0;
+    var t = "Đặt 3 = thắng 3 ván liên tiếp thì ván kế tiếp bot cố ý thua hoặc hoà. Chuỗi thắng hiện tại: " + (+cfg.winStreak || 0) +
+      (n > 0 ? " / " + n : "") + (cfg.sabo ? " · ván này: cố ý " + (cfg.sabo === "draw" ? "hoà" : "thua") : "");
+    if (streakInfo.textContent !== t) streakInfo.textContent = t;
+  });
+  var delayWrap = el("div");
+  delayWrap.appendChild(delayMinSlider); delayWrap.appendChild(delayMaxSlider);
+  var delayShown = null, delayAnim = [];
+  function applyDelayBox(animate) {
+    var on = !!cfg.delayOn;
+    delayAnim.forEach(function (a) { try { a.cancel(); } catch (e) {} });
+    delayAnim = [];
+    delayWrap.style.overflow = "";
+    if (!animate || !animOn()) { delayWrap.style.display = on ? "" : "none"; return; }
+    var kids = [delayMinSlider, delayMaxSlider], ease = "cubic-bezier(.22,1,.36,1)", dur = 340 * speed();
+    delayWrap.style.display = "";
+    var full = delayWrap.scrollHeight;
+    if (!full) { delayWrap.style.display = on ? "" : "none"; return; }
+    delayWrap.style.overflow = "hidden";
+    var box = delayWrap.animate(on ? [{ height: "0px", opacity: 0 }, { height: full + "px", opacity: 1 }]
+                                   : [{ height: full + "px", opacity: 1 }, { height: "0px", opacity: 0 }],
+                                { duration: dur, easing: ease, fill: "both" });
+    delayAnim.push(box);
+    if (on) {
+      kids.forEach(function (k, i) {
+        delayAnim.push(k.animate([{ opacity: 0, transform: "translateY(-10px) scale(.97)" }, { opacity: 1, transform: "none" }],
+                                 { duration: dur * 1.1, delay: 70 * i * speed(), easing: ease, fill: "backwards" }));
+      });
+    }
+    box.onfinish = function () {
+      delayWrap.style.overflow = "";
+      delayWrap.style.display = on ? "" : "none";
+      delayAnim.forEach(function (a) { try { a.cancel(); } catch (e) {} });
+      delayAnim = [];
+    };
+  }
+  syncs.push(function () {
+    var on = !!cfg.delayOn;
+    if (delayShown === on) return;
+    var first = delayShown === null;
+    delayShown = on;
+    applyDelayBox(!first);
   });
 
   var legend = el("div", "hts-legend");
@@ -947,6 +1010,8 @@
       Object.keys(DEF).forEach(function (k) {
         if (!(k in data)) return;
         if (k === "clickList") cfg[k] = Array.isArray(data[k]) ? data[k].slice(0, 100) : [];
+        else if (k === "oppCache" || k === "secOpen") cfg[k] = (data[k] && typeof data[k] === "object") ? data[k] : {};
+        else if (k === "sabo") cfg[k] = (data[k] === "lose" || data[k] === "draw") ? data[k] : "";
         else if (typeof DEF[k] === "boolean") cfg[k] = !!data[k];
         else if (typeof DEF[k] === "number") cfg[k] = isFinite(+data[k]) ? +data[k] : DEF[k];
         else if (DEF[k] === null) cfg[k] = (data[k] === null || isFinite(+data[k])) ? (data[k] === null ? null : +data[k]) : null;
@@ -2168,14 +2233,23 @@
   [pauseBtn, modeBtn, moveBtn, recalcBtn, cleanBtn, historyBtn,
     section("\u2694 Engine", false, [engineRow, extremeBtn, confirmRow, extremeInfo, pbar, presetRow,
       eloSlider,
-      toggle("Chơi thông minh (Elo bot tự chỉnh theo đối thủ)", "smart"),
-      smartRow, smartNote,
       slider("Thời gian tính (ms)", 200, 15000, 100, "think"),
       slider("Độ sâu (0 = theo thời gian)", 0, 30, 1, "depth"),
       slider("Thời gian dò đe doạ (ms)", 200, 2000, 100, "threatMs"),
       divider(),
       toggle("Bỏ dò đe doạ khi nghĩ lâu", "skipOn"),
       slider("Nghĩ quá bao lâu thì bỏ dò (ms)", 500, 15000, 100, "skipMs")]),
+    section("\uD83D\uDEE1\uFE0F Antiban", false, [
+      toggle("Chơi thông minh (Elo bot tự chỉnh theo đối thủ)", "smart"),
+      smartRow, smartNote,
+      divider(),
+      mistakeSlider, mistakeNote,
+      divider(),
+      streakSlider, streakInfo,
+      divider(),
+      toggle("Click tự nhiên (lệch nhẹ & trễ ngẫu nhiên)", "humanClick"),
+      toggle("Độ trễ tự đi tự nhiên", "delayOn"),
+      delayWrap]),
     section("\uD83C\uDFA8 Hiển thị & Âm thanh", false, [
       toggle("Mũi tên nước tốt nhất", "showBest"),
       toggle("Mũi tên đe doạ của địch", "showThreat", function () { if (!cfg.showThreat) { threat = null; studyThreat = null; } draw(); }),
@@ -2195,8 +2269,6 @@
     section("\uD83D\uDD01 Tự động", false, [
       toggle("Tự chơi lại với bot", "autoBot"),
       toggle("Tự động phong Hậu", "autoQueen"),
-      delayMinSlider, delayMaxSlider,
-      toggle("Click tự nhiên (lệch nhẹ & trễ ngẫu nhiên)", "humanClick"),
       divider(),
       toggle("Tự bấm các nút đã chọn", "clickOn"),
       toggle("Tự dò nút", "autoProbe", function () { renderProbe(true); }),
@@ -2987,8 +3059,8 @@
     var wasMaxElo = eloLoaded && cfg.elo >= uciEloMax;   // đang để Elo tối đa thì sang engine khác vẫn tối đa
     eloLoaded = true;
     uciEloMin = E.eloMin; uciEloMax = E.eloMax;
-    if (eloInput) { eloInput.min = uciEloMin; eloInput.max = uciEloMax; }
-    cfg.elo = wasMaxElo ? uciEloMax : clampN(cfg.elo, uciEloMin, uciEloMax);
+    if (eloInput) { eloInput.min = ELO_FLOOR; eloInput.max = uciEloMax; }
+    cfg.elo = wasMaxElo ? uciEloMax : clampN(cfg.elo, ELO_FLOOR, uciEloMax);
     save();
     syncs.forEach(function (f) { f(); });
     status("đang tải " + E.label + "...");
@@ -3058,8 +3130,8 @@
       hasUciElo = true;
       uciEloMin = +eloOpt[1]; uciEloMax = +eloOpt[2];
       if (ENG[engineActive]) { ENG[engineActive].eloMin = uciEloMin; ENG[engineActive].eloMax = uciEloMax; }
-      if (eloInput) { eloInput.min = uciEloMin; eloInput.max = uciEloMax; }
-      cfg.elo = clampN(cfg.elo, uciEloMin, uciEloMax);
+      if (eloInput) { eloInput.min = ELO_FLOOR; eloInput.max = uciEloMax; }
+      cfg.elo = clampN(cfg.elo, ELO_FLOOR, uciEloMax);
       save();
       syncs.forEach(function (f) { f(); });
       return;
@@ -3135,14 +3207,47 @@
     m = re.exec(" " + (top.textContent || ""));
     return (m && +m[1] >= 100 && +m[1] <= 3500) ? +m[1] : null;
   }
-  function winOffset() { return 100; }   // Elo bot khởi điểm = Elo đối thủ + 100
-  function smartTarget() {
-    var o = readOppElo();
-    if (o) oppEloSeen = o;
-    var base = oppEloSeen ? oppEloSeen + winOffset() : cfg.elo;
-    return clampN(Math.round((base + smartBoost + smartManual) / 10) * 10, uciEloMin, uciEloMax);
+  function readOppName() {
+    var top = document.querySelector(".board-layout-top");
+    if (!top) return "";
+    var n = top.querySelector("[class*='username'], [data-test-element*='username']");
+    var t = n ? txt(n) : txt(top).replace(/[\d()\[\]:.]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
+    return t.slice(0, 40);
   }
-  function smartReset() { smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0; }
+  function winOffset() { return 100; }   // Elo bot khởi điểm = Elo đối thủ + 100
+  var SMART_CAP = 500;                   // bot không được vượt Elo đối thủ + 100 quá 500 (kể cả mức bù tự tăng và chỉnh tay)
+  var smartOppName = "";
+  // Đồng bộ Elo đối thủ MỖI LẦN gọi: đọc lại từ trang, đổi đối thủ (đổi tên) thì xoá sạch số liệu cũ,
+  // không đọc được thì lấy Elo đã nhớ theo tên bot, không có nữa thì để trống (không dùng số của đối thủ cũ).
+  function smartSync() {
+    var name = readOppName(), elo = readOppElo();
+    if (name && name !== smartOppName) {
+      var fresh = smartOppName !== "";
+      smartOppName = name;
+      oppEloSeen = null;
+      if (fresh) { smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0; }
+    }
+    if (elo) {
+      oppEloSeen = elo;
+      if (name && cfg.oppCache[name] !== elo) { cfg.oppCache[name] = elo; save(); }
+    } else if (!oppEloSeen && name && cfg.oppCache[name]) {
+      oppEloSeen = cfg.oppCache[name];
+    }
+  }
+  // Elo gốc để tính cho bot: Elo đối thủ + 100; chưa biết đối thủ thì lấy thanh Elo nhưng không quá 1500 (tránh bot quá mạnh)
+  function smartBase() {
+    return oppEloSeen ? oppEloSeen + winOffset() : clampN(cfg.elo, ELO_FLOOR, 1500);
+  }
+  function smartTarget() {
+    smartSync();
+    var base = smartBase();
+    var add = clampN(smartBoost + smartManual, -SMART_CAP, SMART_CAP);
+    return clampN(Math.round((base + add) / 10) * 10, ELO_FLOOR, uciEloMax);
+  }
+  function smartReset() {
+    smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0;
+    oppEloSeen = null; smartOppName = "";   // ván mới: bỏ Elo đối thủ cũ, đọc lại từ trang
+  }
   function scoreOf(j) { return j.mate ? (j.mate > 0 ? 3000 : -3000) : j.score; }
   function smartObserve(j) {
     var e = scoreOf(j);
@@ -3163,17 +3268,19 @@
     if (e <= -150) smartBoost += 75;
     else if (e <= -50) smartBoost += 25;
     else if (e >= 400) smartBoost -= 50;
-    smartBoost = clampN(smartBoost, 0, 1500);
+    smartBoost = clampN(smartBoost, 0, SMART_CAP);
   }
   function showSmart() {
     smartRow.style.display = cfg.smart ? "flex" : "none";
     smartNote.style.display = cfg.smart ? "block" : "none";
     if (!cfg.smart) return;
     var tgt = smartElo || smartTarget();
-    oppCell.innerHTML = "Elo đối thủ<b>" + (oppEloSeen || "?") + "</b>";
-    botCell.innerHTML = "Elo bot<b>" + tgt + "</b>";
+    var o = "Elo đối thủ<b>" + (oppEloSeen || "?") + "</b>", b = "Elo bot<b>" + tgt + "</b>";
+    if (oppCell.innerHTML !== o) oppCell.innerHTML = o;
+    if (botCell.innerHTML !== b) botCell.innerHTML = b;
   }
   syncs.push(showSmart);
+  showSmart();   // ẩn/hiện ô Elo ngay từ đầu theo công tắc
 
   function runJob(kind) {
     var c = cur;
@@ -3199,21 +3306,119 @@
       if (cfg.mode === "study") studyPv = [];
       var useElo;
       if (cfg.smart && c.action === "play") { smartElo = smartTarget(); useElo = smartElo; }
-      else useElo = clampN(cfg.elo, uciEloMin, uciEloMax);
-      if (hasUciElo && useElo < uciEloMax) {
+      else useElo = clampN(cfg.elo, ELO_FLOOR, uciEloMax);
+      var isPlay = c.action === "play";
+      var sabo = isPlay ? saboActive() : "";
+      var weak = (isPlay && !sabo) ? weakFrac(useElo) : 0;
+      var wantMist = isPlay && !sabo && weak === 0 && mistakeWanted();
+      job.sabo = sabo; job.weak = weak; job.wantMist = wantMist;
+      if (sabo) {
+        // phá chuỗi: cần engine mạnh, xếp hạng gần hết các nước để chọn nước yếu có kiểm soát
+        if (hasUciElo) sf.postMessage("setoption name UCI_LimitStrength value false");
+        sf.postMessage("setoption name Skill Level value 20");
+      } else if (weak > 0) {
+        // Elo thấp hơn mức engine hỗ trợ: engine ở mức yếu nhất, bot tự thêm tỉ lệ đi nước kém
+        if (hasUciElo) {
+          sf.postMessage("setoption name UCI_LimitStrength value true");
+          sf.postMessage("setoption name UCI_Elo value " + uciEloMin);
+        } else sf.postMessage("setoption name Skill Level value 0");
+      } else if (hasUciElo && useElo < uciEloMax) {
         sf.postMessage("setoption name UCI_LimitStrength value true");
-        sf.postMessage("setoption name UCI_Elo value " + useElo);
+        sf.postMessage("setoption name UCI_Elo value " + clampN(useElo, uciEloMin, uciEloMax));
       } else {
         // Elo tối đa = sức mạnh đầy đủ; Stockfish 10 không có UCI_Elo nên quy đổi Elo sang Skill Level
         if (hasUciElo) sf.postMessage("setoption name UCI_LimitStrength value false");
         sf.postMessage("setoption name Skill Level value " + (hasUciElo ? 20 : clampN(Math.round((useElo - 800) / 100), 0, 20)));
       }
-      if (cfg.smart && c.action === "play") showSmart();
-      sf.postMessage("setoption name MultiPV value " + (wantMulti(c) ? 2 : 1));
+      if (cfg.smart && isPlay) showSmart();
+      sf.postMessage("setoption name MultiPV value " + (sabo ? 40 : weak > 0 ? 8 : wantMist ? 6 : (wantMulti(c) ? 2 : 1)));
       sf.postMessage("position fen " + c.place + " " + (c.white ? "w" : "b") + " " + c.cs + " " + c.ep + " " + c.half + " " + c.full);
-      sf.postMessage(cfg.depth > 0 ? "go depth " + cfg.depth : "go movetime " + cfg.think); inSearch = true;
+      if (job.sabo) sf.postMessage(cfg.depth > 0 ? "go depth " + Math.min(cfg.depth, 14) : "go movetime " + Math.min(cfg.think, 900));
+      else if (job.weak > 0) sf.postMessage("go depth " + (job.weak > 0.6 ? 1 : 2));
+      else sf.postMessage(cfg.depth > 0 ? "go depth " + cfg.depth : "go movetime " + cfg.think);
+      inSearch = true;
     }
   }
+  // ---------- Antiban: đi yếu dưới Elo engine / cố ý sai / phá chuỗi thắng ----------
+  var MIST_WIN_CP = 300, MIST_MIN_DROP = 25, MIST_MAX_DROP = 200;
+  function mpvScore(l) {
+    if (l.mate !== null && l.mate !== undefined) return l.mate > 0 ? 3000 : -3000;
+    return (l.score === null || l.score === undefined) ? 0 : l.score;
+  }
+  // Elo bot thấp hơn mức thấp nhất của engine -> 0..1 (1 = Elo sàn)
+  function weakFrac(elo) {
+    var lo = uciEloMin;
+    if (!(lo > ELO_FLOOR) || elo >= lo) return 0;
+    return clampN((lo - elo) / (lo - ELO_FLOOR), 0, 1);
+  }
+  function mistakeWanted() {
+    var n = Math.round(+cfg.mistakeMax) || 0;
+    return n > 0 && mistakesMade < n && T.full >= 6;
+  }
+  // "" | "lose" | "draw": ván này có đang phá chuỗi thắng không (vài nước đầu vẫn đi bình thường cho tự nhiên)
+  function saboActive() {
+    if (!(+cfg.streakBreak > 0) || !cfg.sabo) return "";
+    if (T.full < 5) return "";
+    if (cfg.sabo === "draw" && T.full >= 40) return "lose";   // hoà không ép được: kéo dài quá thì chuyển sang thua
+    return cfg.sabo;
+  }
+  function specialPick(j, c, now, engUci) {
+    var L = j && j.mpv;
+    if (!L) return null;
+    var mine = c.white ? /[PNBRQK]/ : /[pnbrqk]/, cands = [], seen = {}, k, maxD = 0;
+    for (k in L) if (L[k] && L[k].depth > maxD) maxD = L[k].depth;
+    for (k in L) {
+      var l = L[k];
+      if (!l || !l.pv || !l.pv[0] || l.depth < maxD - 2) continue;
+      var u = l.pv[0];
+      if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u) || seen[u]) continue;
+      var pcs = now.g[8 - +u[1]][u.charCodeAt(0) - 97];
+      if (!pcs || !mine.test(pcs)) continue;
+      seen[u] = 1;
+      cands.push({ uci: u, s: mpvScore(l), mate: (l.mate === undefined ? null : l.mate) });
+    }
+    if (cands.length < 2) return null;
+    cands.sort(function (a, b) { return b.s - a.s; });
+    var top = cands[0], pool, pick = null, i;
+
+    if (j.sabo) {
+      if (j.sabo === "draw") {
+        pool = top.s > 0 ? cands.filter(function (x) { return x.s >= top.s - 350; }) : cands;
+        pick = pool[0];
+        for (i = 1; i < pool.length; i++) if (Math.abs(pool[i].s) < Math.abs(pick.s)) pick = pool[i];
+      } else {
+        pool = top.s <= -300 ? cands : cands.filter(function (x) { return x.s >= top.s - 350; });
+        pick = pool[pool.length - 1];
+      }
+      if (!pick || pick.uci === engUci && cands.length < 2) return null;
+      return { uci: pick.uci, note: "phá chuỗi thắng: cố ý đi " + (j.sabo === "draw" ? "để hoà" : "để thua") };
+    }
+
+    if (j.wantMist) {
+      if (top.mate !== null || top.s < MIST_WIN_CP) return null;   // chỉ khi đang thắng thế và không có chiếu hết cưỡng bức
+      if (Math.random() > 0.35) return null;                       // rải đều các lần sai trong ván
+      var want = MIST_MIN_DROP + Math.random() * (MIST_MAX_DROP - MIST_MIN_DROP);
+      pool = cands.filter(function (x) {
+        var d = top.s - x.s;
+        return x.mate === null && d >= MIST_MIN_DROP && d <= MIST_MAX_DROP && x.s > -MIST_WIN_CP + 150;   // đối thủ không vào thế thắng
+      });
+      if (!pool.length) return null;
+      pick = pool[0];
+      for (i = 1; i < pool.length; i++) if (Math.abs((top.s - pool[i].s) - want) < Math.abs((top.s - pick.s) - want)) pick = pool[i];
+      mistakesMade++;
+      return { uci: pick.uci, note: "cố ý đi sai (" + mistakesMade + "/" + (Math.round(+cfg.mistakeMax) || 0) + "): kém nước tốt nhất " + ((top.s - pick.s) / 100).toFixed(1) + " điểm" };
+    }
+
+    if (j.weak > 0) {
+      if (Math.random() >= Math.min(0.92, Math.pow(j.weak, 0.75))) return null;
+      pool = cands.filter(function (x) { return x.uci !== engUci; });
+      if (!pool.length) return null;
+      pick = pool[Math.floor(Math.random() * pool.length)];
+      return { uci: pick.uci, note: "Elo thấp: đi nước kém" };
+    }
+    return null;
+  }
+
   function cancelPlayTimer() {
     if (playTimer) { clearTimeout(playTimer); playTimer = 0; }
   }
@@ -3723,10 +3928,19 @@
     if (!m) { status("không có nước đi (hết cờ?)"); return; }
     var pc = at(m[1]), mine = c.white ? /[PNBRQK]/ : /[pnbrqk]/;
     if (!pc || !mine.test(pc)) { fail("nước engine không khớp, tính lại"); lastKey = ""; return; }
+    var special = null;
+    if (c.action === "play") {
+      try { special = specialPick(j, c, now, m[1] + m[2] + (m[3] || "")); } catch (e) { special = null; }
+      if (special) {
+        var sm = special.uci.match(/^([a-h][1-8])([a-h][1-8])([qrbn]?)/), sp = sm ? at(sm[1]) : "";
+        if (sm && sp && mine.test(sp)) { m = sm; pc = sp; status(special.note); }
+        else special = null;
+      }
+    }
     best = { from: m[1], to: m[2], promo: m[3] }; bestKey = c.key; draw();
     if (c.action !== "play") soundBest();
     if (c.action === "play") {
-      var tie = pickTie(j, m[1] + m[2] + (m[3] || ""), now.g, c.white);
+      var tie = special ? null : pickTie(j, m[1] + m[2] + (m[3] || ""), now.g, c.white);
       if (tie) {
         if (cfg.autoQueen) {
           // Bật "Tự động phong Hậu": không hỏi nữa. Có nước phong Hậu thì đi nước đó, không thì đi nước tốt nhất của engine.
@@ -3746,7 +3960,7 @@
       else status("đang phân tích nước tốt nhất của bạn");
     } else if (c.action === "play") {
       var dMin = Math.max(0, cfg.delayMin || 0), dMax = Math.max(dMin, cfg.delayMax || 0);
-      var waitMs = (dMax > 0 && !c.forced) ? Math.round(dMin + Math.random() * (dMax - dMin)) : 0;
+      var waitMs = (cfg.delayOn && dMax > 0 && !c.forced) ? Math.round(dMin + Math.random() * (dMax - dMin)) : 0;
       if (waitMs > 30) {
         cancelPlayTimer();
         status("đợi " + (waitMs / 1000).toFixed(1) + "s rồi đi " + m[1] + " → " + m[2]);
@@ -3858,6 +4072,7 @@
       if (T.prev !== START) {
         resetGameTrack();
         T.fromStart = true; T.gid = Date.now(); T.st = rvStart0();
+        onNewGame();
         T.prev = b.place; T.prevG = cloneGrid(b.g); T.count = b.count; T.pawns = b.pawns;
         T.hist[b.place + "w"] = 1;
       }
@@ -4263,6 +4478,7 @@
     var userTurn = forced ? true : myTurn(board, b, white);
     var stmWhite = cfg.mode === "study" ? (userTurn ? white : !white) : white;
     observe(b, userTurn ? white : !white);
+    if (cfg.smart) { smartSync(); showSmart(); }
     if (cfg.paused && !forced) return status("đang tạm dừng");
     if (!sf || !ready) return status(engineFail ? "engine lỗi, tải lại trang" : "engine đang tải...");
 
@@ -4630,7 +4846,51 @@
   var RE_START = /^(play|start|start game|chơi|bắt đầu)$/i;
   var DLG = '[role="dialog"],[class*="modal"],[class*="game-over"],[class*="gameover"]';
 
+  // ---------- Ván mới / kết quả ván (cho phá chuỗi thắng, cố ý sai, chơi thông minh) ----------
+  function onNewGame() {
+    mistakesMade = 0; overRecorded = false;
+    smartReset();
+    var n = Math.round(+cfg.streakBreak) || 0;
+    var next = (n > 0 && (+cfg.winStreak || 0) >= n) ? (Math.random() < 0.65 ? "lose" : "draw") : "";
+    if (cfg.sabo !== next) { cfg.sabo = next; }
+    save();
+    if (next) status("ván này phá chuỗi thắng: bot sẽ cố ý " + (next === "draw" ? "hoà" : "thua"));
+  }
+  var RE_OVER_WIN = /bạn đã (đánh bại|thắng)|bạn thắng|you (have )?(won|beat)|you win/i;
+  var RE_OVER_DRAW = /hòa|hoà|\bdraw\b|stalemate|bế tắc/i;
+  var RE_OVER_LOSE = /đánh bại bạn|thắng bạn|bạn (đã )?thua|you (lost|lose)|beat you|thua cuộc|defeat/i;
+  var RE_OVER_BTN = /xem lại ván|game review|rematch|tái đấu|chơi lại|play again|bot mới|new bot/i;
+  function readGameOver() {
+    var dl = [].slice.call(document.querySelectorAll(DLG)).filter(function (x) {
+      return x.getClientRects().length && !host.contains(x) && !panel.contains(x) && !root.contains(x);
+    }), i, t;
+    for (i = 0; i < dl.length; i++) {
+      t = txt(dl[i]);
+      if (!t) continue;
+      if (RE_OVER_WIN.test(t)) return "win";
+      if (RE_OVER_BTN.test(t)) {
+        if (RE_OVER_DRAW.test(t) && !RE_OVER_LOSE.test(t)) return "draw";
+        return "lose";   // có hộp kết thúc ván mà không phải thắng: thua hoặc hoà đều làm đứt chuỗi thắng
+      }
+      if (RE_OVER_LOSE.test(t)) return "lose";
+    }
+    return "";
+  }
+  function checkGameOver() {
+    var r = readGameOver();
+    if (!r) { overRecorded = false; return; }
+    if (overRecorded) return;
+    overRecorded = true;
+    cfg.winStreak = r === "win" ? (+cfg.winStreak || 0) + 1 : 0;
+    var wasSabo = cfg.sabo;
+    cfg.sabo = "";
+    save();
+    syncs.forEach(function (f) { f(); });
+    status("hết ván (" + (r === "win" ? "thắng" : r === "draw" ? "hoà" : "thua") + "), chuỗi thắng: " + cfg.winStreak + (wasSabo && r === "win" ? " (phá chuỗi chưa thành, ván sau thử lại)" : ""));
+  }
+
   function autoNext() {
+    checkGameOver();
     if (!cfg.autoBot || cfg.paused) return;
     if (location.pathname.indexOf("/play/computer") !== 0) return;
     if (Date.now() - lastNext < 3500) return;
@@ -4673,6 +4933,7 @@
   setInterval(safe(draw), 250);
   setInterval(safe(tick), 600);
   setInterval(safe(autoNext), 1500);
+  setInterval(safe(checkGameOver), 700);
   setInterval(safe(placeChoice), 300);
 
   // Tự bấm các nút đã chọn (bản tối ưu)
