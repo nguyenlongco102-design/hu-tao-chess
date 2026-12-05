@@ -1,12 +1,12 @@
 ﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
-// @version      7.7
+// @version      8.0
 // @match        https://www.chess.com/
 // @match        https://www.chess.com/*
 // @match        https://www.chess.com?*
-// @match        https://www.chess.com/*
-// @run-at       document-idle
+// @match        https://chess.com*
+// @run-at       document-start
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
@@ -175,6 +175,7 @@
     ".hts-input{width:100%;box-sizing:border-box;background:#1b0a0d;border:1px solid #d9a44166;color:#fff;border-radius:6px;padding:7px;font-size:12px}",
     ".hts-probe{white-space:pre-wrap;font:11px monospace;color:#ffb199;max-height:90px;overflow:auto;margin:4px 0}",
     ".hts-legend{font-size:11px;line-height:1.5;color:#e9d3bd}",
+    ".hts-streakbox{margin:3px 0 6px;padding:6px 8px;border-radius:10px;border:1px solid #d9a44166;background:#2a0a0e88}",
     ".hts-vxrow{display:flex;align-items:flex-end;gap:6px}",
     ".hts-vxrow>div:first-child{flex:1;min-width:0}",
     ".hts-vx{font-size:18px}",
@@ -352,6 +353,19 @@
   function soundThreat() { tone(440, 0.12, 0, "sawtooth", 0.04); tone(330, 0.18, 0.1, "sawtooth", 0.04); }
 
   // ---------- Giao diện ----------
+  // Gán HTML an toàn: trang bật Trusted Types / CSP thì innerHTML ném lỗi làm script chết giữa chừng (menu không hiện)
+  var ttPolicy = null;
+  try { if (window.trustedTypes && window.trustedTypes.createPolicy) ttPolicy = window.trustedTypes.createPolicy("hts-ui-" + Math.random().toString(36).slice(2, 8), { createHTML: function (x) { return x; } }); } catch (e) { ttPolicy = null; }
+  function setHTML(node, html) {
+    html = String(html == null ? "" : html);
+    if (!html) { while (node.firstChild) node.removeChild(node.firstChild); return; }
+    try { node.innerHTML = ttPolicy ? ttPolicy.createHTML(html) : html; if (node.firstChild) return; } catch (e) {}
+    try {
+      var d = new DOMParser().parseFromString("<!doctype html><body>" + html, "text/html");
+      while (node.firstChild) node.removeChild(node.firstChild);
+      while (d.body.firstChild) node.appendChild(document.importNode(d.body.firstChild, true));
+    } catch (e2) { try { node.textContent = html.replace(/<[^>]*>/g, " "); } catch (e3) {} }
+  }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -366,8 +380,7 @@
 
   var root = el("div", "hts-root");
   var fab = el("div", "hts-fab st-load");
-  fab.innerHTML =
-    '<div class="hts-glow g-idle"></div><div class="hts-glow g-think"></div>' +
+  setHTML(fab, '<div class="hts-glow g-idle"></div><div class="hts-glow g-think"></div>' +
     '<div class="hts-glow g-go"></div><div class="hts-glow g-err"></div>' +
     '<div class="hts-ring r-load"></div><div class="hts-ring r-think"></div><div class="hts-ring r-go"></div>' +
     '<svg class="hts-icon" viewBox="0 0 48 48">' +
@@ -380,7 +393,7 @@
     '<span class="hts-badge"><i class="hts-bring"></i>' +
     '<svg class="hts-bang" viewBox="0 0 16 16" aria-hidden="true">' +
     '<path class="hts-bar" d="M8 2.4c-1.05 0-1.85.85-1.78 1.9l.3 4.15c.05.65.6 1.1 1.48 1.1s1.43-.45 1.48-1.1l.3-4.15C9.85 3.25 9.05 2.4 8 2.4z"/>' +
-    '<circle class="hts-dot" cx="8" cy="12.2" r="1.45"/></svg></span>';
+    '<circle class="hts-dot" cx="8" cy="12.2" r="1.45"/></svg></span>');
   root.appendChild(fab);
 
   // ---------- Bộ xoay có quán tính ----------
@@ -837,7 +850,6 @@
     "Khi bạn đang thắng thế (hơn >= 3 điểm), bot thi thoảng đi một nước kém hơn nước tốt nhất 0–2 điểm " +
     "sao cho đối thủ vẫn chưa vào thế thắng. Tối đa số lần đã chọn trong mỗi ván.");
   // ---- Kiểm soát chuỗi thắng: bấm tiêu đề để mở 2 thanh (tối thiểu / tối đa), mỗi thanh có ô ✓/✕ để bật tắt ----
-  var streakSum = null;
   function vxToggle(key) {
     var b = el("button", "hts-pm hts-vx");
     b.onclick = function () { cfg[key] = !cfg[key]; cfg.streakGoal = 0; save(); refresh(); };
@@ -855,9 +867,20 @@
   var streakNote = el("div", "hts-legend",
     "\u2713 = bật, \u2715 = tắt. Chỉ bật tối đa: thắng đủ số ván đó liên tiếp thì ván kế tiếp bot cố ý thua hoặc hoà. " +
     "Bật cả hai: mỗi chuỗi bị ngắt ngẫu nhiên ở một mức nằm giữa tối thiểu và tối đa. Chỉ bật tối thiểu: ngắt đúng ở mức đó.");
-  var streakSec = section("\uD83D\uDD25 Kiểm soát chuỗi thắng", false,
-    [streakInfo, streakRow("Chuỗi thắng tối thiểu", "streakMinOn", "streakMin"), streakRow("Chuỗi thắng tối đa", "streakMaxOn", "streakMax"), streakNote]);
-  streakSum = streakSec.querySelector("summary");
+  // Khung bấm: một nút, bấm vào mở/đóng khung chứa 2 thanh
+  var streakBox = el("div", "hts-streakbox");
+  [streakInfo, streakRow("Chuỗi thắng tối thiểu", "streakMinOn", "streakMin"), streakRow("Chuỗi thắng tối đa", "streakMaxOn", "streakMax"), streakNote]
+    .forEach(function (k) { streakBox.appendChild(k); });
+  streakBox.style.display = "none";
+  var streakOpen = false;
+  var streakBtn = el("button", "hts-btn");
+  streakBtn.onclick = function () {
+    streakOpen = !streakOpen;
+    streakBox.style.display = streakOpen ? "" : "none";
+    refresh();
+  };
+  var streakSec = el("div");
+  streakSec.appendChild(streakBtn); streakSec.appendChild(streakBox);
   syncs.push(function () {
     var cur = +cfg.winStreak || 0;
     try { var hasRes = gamesLoad().some(function (g) { return g.res; }); if (hasRes) cur = streakFromHistory(); } catch (e) {}
@@ -865,8 +888,8 @@
     if ((cfg.streakMinOn || cfg.streakMaxOn) && cfg.streakGoal > 0) t += " \u00b7 sẽ ngắt ở: " + cfg.streakGoal;
     if (cfg.sabo) t += " \u00b7 ván này: cố ý " + (cfg.sabo === "draw" ? "hoà" : "thua");
     if (streakInfo.textContent !== t) streakInfo.textContent = t;
-    var h = "\uD83D\uDD25 Kiểm soát chuỗi thắng \u00b7 hiện tại: " + cur;
-    if (streakSum && streakSum.textContent !== h) streakSum.textContent = h;
+    setText(streakBtn, "\uD83D\uDD25 Kiểm soát chuỗi thắng \u00b7 hiện tại: " + cur + (streakOpen ? " \u25B2" : " \u25BC"));
+    streakBtn.classList.toggle("on", !!(cfg.streakMinOn || cfg.streakMaxOn));
   });
   var delayWrap = el("div");
   delayWrap.appendChild(delayMinSlider); delayWrap.appendChild(delayMaxSlider);
@@ -908,7 +931,7 @@
   });
 
   var legend = el("div", "hts-legend");
-  legend.innerHTML = "🟩 nước tốt nhất<br>🟦 lợi ích / biến tiếp diễn<br>🟥 nước mạnh / đe doạ của đối thủ<br>🟪 nước đi dự tính";
+  setHTML(legend, "🟩 nước tốt nhất<br>🟦 lợi ích / biến tiếp diễn<br>🟥 nước mạnh / đe doạ của đối thủ<br>🟪 nước đi dự tính");
 
   var bgInput = el("input", "hts-input");
   bgInput.placeholder = "Dán link ảnh nền (jpg/png/webp)";
@@ -937,7 +960,7 @@
     if (!force && sig === probeSig) return;
     probeSig = sig;
     var keepTop = probeBox.scrollTop;
-    probeBox.innerHTML = "";
+    setHTML(probeBox, "");
     if (!all.length) { probeBox.textContent = "(không thấy nút nào)"; return; }
     all.forEach(function (l) {
       var on = cfg.clickList.indexOf(l) >= 0;
@@ -1077,7 +1100,7 @@
     "Phím tắt: Space (đi 1 nước) · P (tạm dừng) · M (đổi chế độ) · H (ẩn/hiện gợi ý) · X (đóng menu). Giữ bông hoa 0.5s để ẩn/hiện nhanh.");
 
   var head = el("div");
-  head.innerHTML = '<div class="hts-title">胡桃 · Hồ Đào ❀</div><div class="hts-sub">Vãng Sinh Đường · Đường chủ đời thứ 77</div><div class="hts-quote">Ván này để Đường chủ lo~ ♪</div>';
+  setHTML(head, '<div class="hts-title">胡桃 · Hồ Đào ❀</div><div class="hts-sub">Vãng Sinh Đường · Đường chủ đời thứ 77</div><div class="hts-quote">Ván này để Đường chủ lo~ ♪</div>');
 
   head.style.flex = "1";
   var closeBtn = el("button", "hts-x", "\u2715");
@@ -1098,7 +1121,7 @@
   disclaimerSec.firstChild.style.fontWeight = "700";
   var creditBox = el("div", "hts-legend");
   creditBox.style.cssText = "margin-top:8px;text-align:center;user-select:text;";
-  creditBox.innerHTML = "tiktok: @nguyenlongco102<br>pls donate: zalopay 0393671885";
+  setHTML(creditBox, "tiktok: @nguyenlongco102<br>pls donate: zalopay 0393671885");
 
   // ===================== LỊCH SỬ VÁN ĐẤU & XEM LẠI =====================
   // Tự lưu ván (số ván tối đa tuỳ chỉnh, ván ghim không bị xoá và không tính vào giới hạn). Ván được dựng lại đầy đủ
@@ -2036,7 +2059,7 @@
     if (!rvOv) return;
     var fxOld = null; try { fxOld = rvCapCards(); } catch (e) {}
     var top = rvOv.scrollTop, ml = rvOv.querySelector(".hts-rv-ml"), mlTop = ml ? ml.scrollTop : -1;
-    rvOv.innerHTML = rvView === "game" && rvR ? rvGameHtml() : rvListHtml();
+    setHTML(rvOv, rvView === "game" && rvR ? rvGameHtml() : rvListHtml());
     rvOv.scrollTop = top;
     try { rvFxRun(fxOld); } catch (e) {}
     if (rvView === "game") {
@@ -2505,10 +2528,15 @@
     blockUntil = Date.now() + 350;
     if (!animOn() || !document.body || open === shown) { shown = open; applyState(open); return; }
     shown = open;
-    try { fx = open ? animOpen() : animClose(); }
+    try {
+      fx = open ? animOpen() : animClose();
+      // chống kẹt: hiệu ứng không báo xong (tab bị làm chậm...) thì tự kết thúc để menu/nút hoa không bị ẩn mãi
+      var fxMine = fx; setTimeout(function () { if (fx && fx === fxMine) endFx(); }, 3000 * speed() + 1500);
+    }
     catch (e) {
       fx = null;
       Array.prototype.slice.call(uiRoot.querySelectorAll(".hts-morph")).forEach(function (n) { n.remove(); });
+      panel.style.pointerEvents = "";
       applyState(open);
     }
   }
@@ -4757,7 +4785,7 @@
   }
   function openChoice(c, tie) {
     if (!choiceBox) { choiceBox = el("div", "hts-choice"); uiRoot.appendChild(choiceBox); }
-    choiceBox.innerHTML = "";
+    setHTML(choiceBox, "");
     choiceBox.appendChild(el("div", "hts-choice-t", "⚖ Hai nước ngang nhau – chọn 1 nước"));
     choiceBox.appendChild(el("div", "hts-choice-s", "🟩 nước 1 · 🟦 nước 2 (mũi tên trên bàn cờ). Bot sẽ đi nước bạn chọn."));
     choiceBox.appendChild(mkBtn("🟩 " + tie.a.text + "   [" + tie.a.ev + "]", function () { chooseMove(tie.a, c); }, "a"));
