@@ -1,8 +1,11 @@
-// ==UserScript==
+﻿// ==UserScript==
 // @name         Hồ Đào Chess
 // @namespace    hutao-chessonlybot
 // @version      7.5
+// @match        https://www.chess.com/
 // @match        https://www.chess.com/*
+// @match        https://www.chess.com?*
+// @match        https://chess.com/play*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
@@ -74,7 +77,7 @@
     smart: false, elo: 1600, revMs: 300, gMax: 10,
     think: 3000, depth: 0, threatMs: 500,
     delayMin: 0, delayMax: 0, humanClick: false, delayOn: false,
-    mistakeMax: 0, streakBreak: 0, winStreak: 0, sabo: "", oppCache: {},
+    mistakeMax: 0, streakMinOn: false, streakMin: 2, streakMaxOn: false, streakMax: 5, streakGoal: 0, winStreak: 0, sabo: "", oppCache: {}, smartPerPawn: 150,
     showBest: true, showThreat: true, showThink: true, showEval: true,
     autoBot: false, bgUrl: "", dim: 55, skipOn: true, skipMs: 5000,
     px: null, py: null, pw: null, ph: null,
@@ -93,10 +96,17 @@
   // bản cũ chưa có công tắc độ trễ: đang có độ trễ thì coi như đã bật
   if (!("delayOn" in saved)) cfg.delayOn = (+cfg.delayMax > 0);
   if (!cfg.oppCache || typeof cfg.oppCache !== "object") cfg.oppCache = {};
-  ["mistakeMax", "streakBreak"].forEach(function (k) {
+  // bản cũ: "Phá chuỗi thắng sau N ván" -> chuyển thành chuỗi thắng tối đa = N
+  if (saved && +saved.streakBreak > 0 && !("streakMaxOn" in saved)) { cfg.streakMaxOn = true; cfg.streakMax = +saved.streakBreak; }
+  ["mistakeMax"].forEach(function (k) {
     var v = Math.round(+cfg[k]); cfg[k] = isFinite(v) ? Math.max(0, Math.min(10, v)) : 0;
   });
+  [["streakMin", 2], ["streakMax", 5]].forEach(function (a) {
+    var v = Math.round(+cfg[a[0]]); cfg[a[0]] = isFinite(v) ? Math.max(1, Math.min(20, v)) : a[1];
+  });
+  cfg.streakGoal = Math.max(0, Math.round(+cfg.streakGoal) || 0);
   cfg.winStreak = Math.max(0, Math.round(+cfg.winStreak) || 0);
+  cfg.smartPerPawn = isFinite(+cfg.smartPerPawn) ? Math.max(0, Math.min(500, +cfg.smartPerPawn)) : 150;
   if (cfg.sabo !== "lose" && cfg.sabo !== "draw") cfg.sabo = "";
   function save() { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} }
 
@@ -165,6 +175,11 @@
     ".hts-input{width:100%;box-sizing:border-box;background:#1b0a0d;border:1px solid #d9a44166;color:#fff;border-radius:6px;padding:7px;font-size:12px}",
     ".hts-probe{white-space:pre-wrap;font:11px monospace;color:#ffb199;max-height:90px;overflow:auto;margin:4px 0}",
     ".hts-legend{font-size:11px;line-height:1.5;color:#e9d3bd}",
+    ".hts-vxrow{display:flex;align-items:flex-end;gap:6px}",
+    ".hts-vxrow>div:first-child{flex:1;min-width:0}",
+    ".hts-vx{font-size:18px}",
+    ".hts-vx.on{color:#8fe08f;border-color:#6fbf6f99}",
+    ".hts-vx.off{color:#ff8a8a;border-color:#d9626299}",
     ".hts-head{display:flex;align-items:flex-start;gap:8px;cursor:move;touch-action:none;user-select:none;margin-bottom:2px}",
     ".hts-btnlist{max-height:190px;overflow-y:auto;margin:4px 0}",
     ".hts-btnlist .hts-btn{text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;padding:6px 8px}",
@@ -787,16 +802,21 @@
   // Chơi thông minh: 2 ô trên một hàng. Trái = Elo đối thủ (bấm: giảm Elo bot), phải = Elo bot (bấm: tăng Elo bot)
   var oppCell = el("button", "hts-cell");
   var botCell = el("button", "hts-cell");
+  var oppVal = el("b"), botVal = el("b");
+  oppCell.appendChild(document.createTextNode("Elo đối thủ")); oppCell.appendChild(oppVal);
+  botCell.appendChild(document.createTextNode("Elo bot")); botCell.appendChild(botVal);
   var smartRow = el("div", "hts-cells");
   var smartNote = el("div", "hts-legend",
-    "Elo bot khởi điểm = Elo đối thủ + 100, tự tăng dần nếu đối thủ đánh hay lên. " +
+    "Elo bot khởi điểm = Elo đối thủ + 100. Khi đối thủ đang hơn thế, Elo bot tăng ngay theo thanh quy đổi bên dưới (tối đa bằng giới hạn engine). " +
     "Bấm Elo đối thủ để giảm Elo bot 50, bấm Elo bot để tăng Elo bot 50.");
   smartRow.appendChild(oppCell); smartRow.appendChild(botCell);
+  // Thanh quy đổi: đối thủ hơn thế 1 điểm (1 con Tốt) thì Elo bot tăng bao nhiêu
+  var perPawnSlider = slider("Đối thủ hơn 1 điểm: Elo bot tăng", 0, 500, 10, "smartPerPawn");
 
   // đổi Elo bot theo giá trị đang hiệu lực (đã kẹp trong giới hạn) nên bấm ở đầu mút không bị cộng dồn ngầm
   function smartNudge(d) {
     smartSync();
-    var base = smartBase() + smartBoost;
+    var base = smartBase() + smartBoost + smartDeficit;
     var now = clampN(base + smartManual, ELO_FLOOR, uciEloMax);
     smartManual = clampN(clampN(now + d, ELO_FLOOR, uciEloMax) - base, -SMART_CAP, SMART_CAP);
     smartElo = smartTarget(); showSmart();
@@ -816,13 +836,37 @@
   var mistakeNote = el("div", "hts-legend",
     "Khi bạn đang thắng thế (hơn >= 3 điểm), bot thi thoảng đi một nước kém hơn nước tốt nhất 0–2 điểm " +
     "sao cho đối thủ vẫn chưa vào thế thắng. Tối đa số lần đã chọn trong mỗi ván.");
-  var streakSlider = slider("Phá chuỗi thắng: sau bao nhiêu ván thắng (0 = tắt)", 0, 10, 1, "streakBreak");
+  // ---- Kiểm soát chuỗi thắng: bấm tiêu đề để mở 2 thanh (tối thiểu / tối đa), mỗi thanh có ô ✓/✕ để bật tắt ----
+  var streakSum = null;
+  function vxToggle(key) {
+    var b = el("button", "hts-pm hts-vx");
+    b.onclick = function () { cfg[key] = !cfg[key]; cfg.streakGoal = 0; save(); refresh(); };
+    syncs.push(function () { var on = !!cfg[key]; setText(b, on ? "\u2713" : "\u2715"); b.classList.toggle("on", on); b.classList.toggle("off", !on); });
+    return b;
+  }
+  function streakRow(label, onKey, valKey) {
+    var row = el("div", "hts-vxrow");
+    var sl = slider(label, 1, 20, 1, valKey, function () { cfg.streakGoal = 0; save(); });
+    row.appendChild(sl); row.appendChild(vxToggle(onKey));
+    syncs.push(function () { sl.style.opacity = cfg[onKey] ? "" : "0.5"; });
+    return row;
+  }
   var streakInfo = el("div", "hts-legend");
+  var streakNote = el("div", "hts-legend",
+    "\u2713 = bật, \u2715 = tắt. Chỉ bật tối đa: thắng đủ số ván đó liên tiếp thì ván kế tiếp bot cố ý thua hoặc hoà. " +
+    "Bật cả hai: mỗi chuỗi bị ngắt ngẫu nhiên ở một mức nằm giữa tối thiểu và tối đa. Chỉ bật tối thiểu: ngắt đúng ở mức đó.");
+  var streakSec = section("\uD83D\uDD25 Kiểm soát chuỗi thắng", false,
+    [streakInfo, streakRow("Chuỗi thắng tối thiểu", "streakMinOn", "streakMin"), streakRow("Chuỗi thắng tối đa", "streakMaxOn", "streakMax"), streakNote]);
+  streakSum = streakSec.querySelector("summary");
   syncs.push(function () {
-    var n = Math.round(+cfg.streakBreak) || 0;
-    var t = "Đặt 3 = thắng 3 ván liên tiếp thì ván kế tiếp bot cố ý thua hoặc hoà. Chuỗi thắng hiện tại: " + (+cfg.winStreak || 0) +
-      (n > 0 ? " / " + n : "") + (cfg.sabo ? " · ván này: cố ý " + (cfg.sabo === "draw" ? "hoà" : "thua") : "");
+    var cur = +cfg.winStreak || 0;
+    try { var hasRes = gamesLoad().some(function (g) { return g.res; }); if (hasRes) cur = streakFromHistory(); } catch (e) {}
+    var t = "Chuỗi thắng hiện tại: " + cur;
+    if ((cfg.streakMinOn || cfg.streakMaxOn) && cfg.streakGoal > 0) t += " \u00b7 sẽ ngắt ở: " + cfg.streakGoal;
+    if (cfg.sabo) t += " \u00b7 ván này: cố ý " + (cfg.sabo === "draw" ? "hoà" : "thua");
     if (streakInfo.textContent !== t) streakInfo.textContent = t;
+    var h = "\uD83D\uDD25 Kiểm soát chuỗi thắng \u00b7 hiện tại: " + cur;
+    if (streakSum && streakSum.textContent !== h) streakSum.textContent = h;
   });
   var delayWrap = el("div");
   delayWrap.appendChild(delayMinSlider); delayWrap.appendChild(delayMaxSlider);
@@ -1096,6 +1140,23 @@
       if (!v) return false;
       delete v.rv;
     }
+  }
+  // chuỗi thắng hiện tại tính từ lịch sử: đếm các ván mới nhất có kết quả "win" liên tiếp (ván chưa có kết quả bị bỏ qua)
+  function streakFromHistory() {
+    var a = gamesSorted(gamesLoad()), n = 0, i;
+    for (i = 0; i < a.length; i++) {
+      if (!a[i].res) continue;
+      if (a[i].res === "win") n++; else break;
+    }
+    return n;
+  }
+  // ghi kết quả (win/draw/lose) vào ván đang chơi trong lịch sử
+  function markGameResult(r) {
+    try {
+      if (!T.gid) return;
+      var a = gamesLoad(), i;
+      for (i = 0; i < a.length; i++) if (a[i].id === T.gid) { a[i].res = r; gamesSave(a, a[i].id); return; }
+    } catch (e) {}
   }
   function recordGame() {
     try {
@@ -2241,11 +2302,11 @@
       slider("Nghĩ quá bao lâu thì bỏ dò (ms)", 500, 15000, 100, "skipMs")]),
     section("\uD83D\uDEE1\uFE0F Antiban", false, [
       toggle("Chơi thông minh (Elo bot tự chỉnh theo đối thủ)", "smart"),
-      smartRow, smartNote,
+      smartRow, smartNote, perPawnSlider,
       divider(),
       mistakeSlider, mistakeNote,
       divider(),
-      streakSlider, streakInfo,
+      streakSec,
       divider(),
       toggle("Click tự nhiên (lệch nhẹ & trễ ngẫu nhiên)", "humanClick"),
       toggle("Độ trễ tự đi tự nhiên", "delayOn"),
@@ -3194,6 +3255,10 @@
   // (2) bot đang thua; giảm khi bot đã hơn rõ. Bấm ô phải để tăng tay.
   var smartBoost = 0, smartManual = 0, smartKey = "", smartElo = 0, oppEloSeen = null;
   var smartOppEval = null, smartOppFor = "", smartAcpl = null, smartN = 0, smartWasStart = false;
+  // Quét Elo đối thủ: 0 = trước nước đầu (đọc 1 lần rồi giữ), 1 = vừa đi nước đầu (đọc lại 1 lần), 2 = đã khoá cả ván
+  var oppPhase = 0, oppPhaseAt = 0;
+  // Bù Elo TỨC THÌ khi đối thủ đang hơn thế (tính lại theo từng lần đo, không cộng dồn); smartRerunKey: mỗi thế chỉ tính lại 1 lần
+  var smartDeficit = 0, smartRerunKey = "";
   function readOppElo() {
     var top = document.querySelector(".board-layout-top");
     if (!top) return null;
@@ -3204,6 +3269,8 @@
       m = re.exec(" " + (cands[i].textContent || ""));
       if (m && +m[1] >= 100 && +m[1] <= 3500) return +m[1];
     }
+    m = /\((\d{3,4})\)/.exec(top.textContent || "");
+    if (m && +m[1] >= 100 && +m[1] <= 3500) return +m[1];
     m = re.exec(" " + (top.textContent || ""));
     return (m && +m[1] >= 100 && +m[1] <= 3500) ? +m[1] : null;
   }
@@ -3220,12 +3287,13 @@
   // Đồng bộ Elo đối thủ MỖI LẦN gọi: đọc lại từ trang, đổi đối thủ (đổi tên) thì xoá sạch số liệu cũ,
   // không đọc được thì lấy Elo đã nhớ theo tên bot, không có nữa thì để trống (không dùng số của đối thủ cũ).
   function smartSync() {
-    var name = readOppName(), elo = readOppElo();
+    if (oppPhase === 2 && oppEloSeen) return;   // đã quét lại sau nước đầu: khoá Elo đối thủ đến hết ván
+    var name = readOppName(), elo = (oppPhase === 0 && oppEloSeen) ? null : readOppElo();   // trước nước đầu: đã có Elo thì giữ, không đọc lại mỗi nhịp
     if (name && name !== smartOppName) {
       var fresh = smartOppName !== "";
       smartOppName = name;
       oppEloSeen = null;
-      if (fresh) { smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0; }
+      if (fresh) { smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0; smartDeficit = 0; smartRerunKey = ""; }
     }
     if (elo) {
       oppEloSeen = elo;
@@ -3233,6 +3301,8 @@
     } else if (!oppEloSeen && name && cfg.oppCache[name]) {
       oppEloSeen = cfg.oppCache[name];
     }
+    // Sau nước đi đầu tiên: quét Elo đối thủ thêm đúng một lần rồi khoá (không đọc được trong 3s thì khoá luôn)
+    if (oppPhase === 1 && (elo || Date.now() - oppPhaseAt > 3000)) oppPhase = 2;
   }
   // Elo gốc để tính cho bot: Elo đối thủ + 100; chưa biết đối thủ thì lấy thanh Elo nhưng không quá 1500 (tránh bot quá mạnh)
   function smartBase() {
@@ -3241,17 +3311,24 @@
   function smartTarget() {
     smartSync();
     var base = smartBase();
-    var add = clampN(smartBoost + smartManual, -SMART_CAP, SMART_CAP);
-    return clampN(Math.round((base + add) / 10) * 10, ELO_FLOOR, uciEloMax);
+    var add = smartBoost + smartManual + smartDeficit;
+    return clampN(Math.round((base + add) / 10) * 10, ELO_FLOOR, uciEloMax);   // trần = giới hạn của engine đang chạy
   }
   function smartReset() {
-    smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0;
-    oppEloSeen = null; smartOppName = "";   // ván mới: bỏ Elo đối thủ cũ, đọc lại từ trang
+    smartBoost = 0; smartManual = 0; smartKey = ""; smartElo = 0; smartOppEval = null; smartOppFor = ""; smartAcpl = null; smartN = 0; smartDeficit = 0; smartRerunKey = "";
+    oppEloSeen = null; smartOppName = ""; oppPhase = 0; oppPhaseAt = 0;   // ván mới: bỏ Elo đối thủ cũ, đọc lại từ trang
   }
   function scoreOf(j) { return j.mate ? (j.mate > 0 ? 3000 : -3000) : j.score; }
+  // e = điểm (centipawn) theo góc nhìn của bot; âm = đối thủ đang hơn. Hơn 1 điểm (100 cp) thì tăng cfg.smartPerPawn Elo,
+  // tuyến tính theo mức hơn; chỉ tính từ khi hơn >= 0,3 điểm (bỏ nhiễu nhỏ). Trần cuối cùng là Elo tối đa của engine (xem smartTarget).
+  function deficitBoost(e) {
+    if (-e < 30) return 0;
+    return Math.round(-e * (+cfg.smartPerPawn || 0) / 100 / 10) * 10;
+  }
   function smartObserve(j) {
     var e = scoreOf(j);
     if (e === null || e === undefined) return;
+    smartDeficit = deficitBoost(e);               // đối thủ hơn thế bao nhiêu thì Elo bot tăng ngay bấy nhiêu (hết hơn thì về 0)
     if (smartKey === j.ctx.key) return;           // cùng một thế, không tính hai lần
     smartKey = j.ctx.key;
     // điểm đối thủ vừa mất: (đánh giá của họ trước nước đi) + (đánh giá của mình sau nước đi) = mất bao nhiêu so với nước tốt nhất
@@ -3265,19 +3342,18 @@
         if (est > smartElo) smartBoost += clampN(Math.round((est - smartElo) / 2 / 25) * 25, 25, 150);
       }
     }
-    if (e <= -150) smartBoost += 75;
-    else if (e <= -50) smartBoost += 25;
-    else if (e >= 400) smartBoost -= 50;
+    if (e >= 400) smartBoost -= 50;
     smartBoost = clampN(smartBoost, 0, SMART_CAP);
   }
   function showSmart() {
     smartRow.style.display = cfg.smart ? "flex" : "none";
     smartNote.style.display = cfg.smart ? "block" : "none";
+    perPawnSlider.style.display = cfg.smart ? "" : "none";
     if (!cfg.smart) return;
     var tgt = smartElo || smartTarget();
-    var o = "Elo đối thủ<b>" + (oppEloSeen || "?") + "</b>", b = "Elo bot<b>" + tgt + "</b>";
-    if (oppCell.innerHTML !== o) oppCell.innerHTML = o;
-    if (botCell.innerHTML !== b) botCell.innerHTML = b;
+    var o = String(oppEloSeen || "?"), b = String(tgt);
+    if (oppVal.textContent !== o) oppVal.textContent = o;
+    if (botVal.textContent !== b) botVal.textContent = b;
   }
   syncs.push(showSmart);
   showSmart();   // ẩn/hiện ô Elo ngay từ đầu theo công tắc
@@ -3307,6 +3383,7 @@
       var useElo;
       if (cfg.smart && c.action === "play") { smartElo = smartTarget(); useElo = smartElo; }
       else useElo = clampN(cfg.elo, ELO_FLOOR, uciEloMax);
+      job.useElo = useElo;
       var isPlay = c.action === "play";
       var sabo = isPlay ? saboActive() : "";
       var weak = (isPlay && !sabo) ? weakFrac(useElo) : 0;
@@ -3357,7 +3434,7 @@
   }
   // "" | "lose" | "draw": ván này có đang phá chuỗi thắng không (vài nước đầu vẫn đi bình thường cho tự nhiên)
   function saboActive() {
-    if (!(+cfg.streakBreak > 0) || !cfg.sabo) return "";
+    if (!(cfg.streakMinOn || cfg.streakMaxOn) || !cfg.sabo) return "";
     if (T.full < 5) return "";
     if (cfg.sabo === "draw" && T.full >= 40) return "lose";   // hoà không ép được: kéo dài quá thì chuyển sang thua
     return cfg.sabo;
@@ -3924,7 +4001,16 @@
       draw(); runJob("best"); return;
     }
 
-    if (cfg.smart) smartObserve(j);
+    if (cfg.smart) {
+      smartObserve(j);
+      // Đối thủ đang hơn thế -> Elo bot tăng ngay: nếu Elo mới cao hơn Elo vừa dùng >= 100 thì tính lại đúng nước này (mỗi thế một lần)
+      if (c.action === "play" && j.useElo && smartRerunKey !== c.key && smartTarget() - j.useElo >= 100) {
+        smartRerunKey = c.key;
+        status("đối thủ đang hơn thế: tăng Elo bot rồi tính lại nước này");
+        runJob("best");
+        return;
+      }
+    }
     if (!m) { status("không có nước đi (hết cờ?)"); return; }
     var pc = at(m[1]), mine = c.white ? /[PNBRQK]/ : /[pnbrqk]/;
     if (!pc || !mine.test(pc)) { fail("nước engine không khớp, tính lại"); lastKey = ""; return; }
@@ -4469,7 +4555,8 @@
     attachBoardObserver();
     var b = readBoard(board);
     if (b.count < 2) return;
-    if (b.place === START) { if (!smartWasStart) smartReset(); smartWasStart = true; } else smartWasStart = false;
+    if (b.place === START) { if (!smartWasStart) smartReset(); smartWasStart = true; }
+    else { smartWasStart = false; if (oppPhase === 0) { oppPhase = 1; oppPhaseAt = Date.now(); } }
     // Phong cấp: có hộp chọn quân thì xử lý xong đã, tuyệt đối không tính hay đi nước khác chen vào
     if (resolvePromotion()) return status("đang chờ chọn quân phong cấp...");
     if (lastRankPawn(b.g)) return status("đang phong cấp...");
@@ -4847,11 +4934,21 @@
   var DLG = '[role="dialog"],[class*="modal"],[class*="game-over"],[class*="gameover"]';
 
   // ---------- Ván mới / kết quả ván (cho phá chuỗi thắng, cố ý sai, chơi thông minh) ----------
+  // Mức ngắt chuỗi thắng: bật cả hai -> ngẫu nhiên trong [tối thiểu, tối đa]; bật một -> đúng mức đó; tắt hết -> 0
+  function pickStreakGoal() {
+    var mn = Math.max(1, Math.round(+cfg.streakMin) || 1), mx = Math.max(1, Math.round(+cfg.streakMax) || 1);
+    if (cfg.streakMinOn && cfg.streakMaxOn) { if (mn > mx) mn = mx; return mn + Math.floor(Math.random() * (mx - mn + 1)); }
+    if (cfg.streakMaxOn) return mx;
+    if (cfg.streakMinOn) return mn;
+    return 0;
+  }
   function onNewGame() {
     mistakesMade = 0; overRecorded = false;
     smartReset();
-    var n = Math.round(+cfg.streakBreak) || 0;
-    var next = (n > 0 && (+cfg.winStreak || 0) >= n) ? (Math.random() < 0.65 ? "lose" : "draw") : "";
+    var en = !!(cfg.streakMinOn || cfg.streakMaxOn);
+    if (!en) cfg.streakGoal = 0;
+    else if (!(cfg.streakGoal > 0)) cfg.streakGoal = pickStreakGoal();   // mỗi chuỗi thắng chọn một mức ngắt, giữ nguyên đến khi chuỗi đứt
+    var next = (en && cfg.streakGoal > 0 && (+cfg.winStreak || 0) >= cfg.streakGoal) ? (Math.random() < 0.65 ? "lose" : "draw") : "";
     if (cfg.sabo !== next) { cfg.sabo = next; }
     save();
     if (next) status("ván này phá chuỗi thắng: bot sẽ cố ý " + (next === "draw" ? "hoà" : "thua"));
@@ -4881,7 +4978,14 @@
     if (!r) { overRecorded = false; return; }
     if (overRecorded) return;
     overRecorded = true;
-    cfg.winStreak = r === "win" ? (+cfg.winStreak || 0) + 1 : 0;
+    var prevStreak = +cfg.winStreak || 0;
+    recordGame();
+    markGameResult(r);
+    var hs = streakFromHistory();
+    // lịch sử có ván đã ghi kết quả -> lấy theo lịch sử; không ghi được ván này (vd. ván quá ngắn) -> cộng dồn như cũ
+    var saved_ = false; try { var ga = gamesLoad(), q; for (q = 0; q < ga.length; q++) if (ga[q].id === T.gid && ga[q].res) saved_ = true; } catch (e) {}
+    cfg.winStreak = saved_ ? hs : (r === "win" ? prevStreak + 1 : 0);
+    if (r !== "win") cfg.streakGoal = 0;   // chuỗi đã đứt: ván sau chọn mức ngắt mới cho chuỗi mới
     var wasSabo = cfg.sabo;
     cfg.sabo = "";
     save();
@@ -4999,4 +5103,4 @@
   setInterval(safe(function () {
     if (cfg.autoProbe && panel.style.display !== "none") renderProbe(false);
   }), 1500);
-})();
+})(
